@@ -9,7 +9,6 @@ import {IDeployOptions} from "../src/interfaces/IDeployOptions.sol";
 import {Strings} from "@openzeppelin-contracts/utils/Strings.sol";
 import {RSASignatureChecker} from "../src/signatureCheckers/RSASignatureChecker.sol";
 import {EIP191SignatureChecker} from "../src/signatureCheckers/EIP191SignatureChecker.sol";
-import {AlwaysValidSignatureChecker} from "../src/signatureCheckers/AlwaysValidSignatureChecker.sol";
 
 contract Deploy is Script, IDeployOptions {
     using Strings for string;
@@ -43,8 +42,6 @@ contract Deploy is Script, IDeployOptions {
         address signatureCheckerAddress;
         if (deployOptions.signatureCheckerName.equal("RSASignatureChecker")) {
             signatureCheckerAddress = address(new RSASignatureChecker());
-        } else if (deployOptions.signatureCheckerName.equal("AlwaysValidSignatureChecker")) {
-            signatureCheckerAddress = address(new AlwaysValidSignatureChecker());
         } else if (deployOptions.signatureCheckerName.equal("EIP191SignatureChecker")) {
             signatureCheckerAddress = address(new EIP191SignatureChecker());
         } else {
@@ -80,7 +77,7 @@ contract Deploy is Script, IDeployOptions {
             // Upgrade the proxy
             console.log("Upgrading the KeyringCore contract proxy");
             Options memory upgradeOptions;
-            upgradeOptions.referenceContract = "KeyringCoreReferenceContract.sol";
+            upgradeOptions.referenceContract = "KeyringCoreV2.sol";
             vm.startBroadcast(deployOptions.deployerPrivateKey);
             Upgrades.upgradeProxy(
                 proxyAddress,

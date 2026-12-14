@@ -2,7 +2,7 @@
 pragma solidity ^0.8.13;
 
 import {Test} from "forge-std/Test.sol";
-import {AlwaysValidSignatureChecker} from "../../../src/signatureCheckers/AlwaysValidSignatureChecker.sol";
+import {AlwaysValidSignatureChecker} from "../../mocks/AlwaysValidSignatureChecker.sol";
 
 contract AlwaysValidSignatureCheckerTest is Test {
     AlwaysValidSignatureChecker checker;

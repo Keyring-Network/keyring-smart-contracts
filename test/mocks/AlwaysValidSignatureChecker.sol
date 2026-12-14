@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 pragma solidity 0.8.22;
 
-import "./../MessagePacker.sol";
-import "../interfaces/ISignatureChecker.sol";
+import "../../src/MessagePacker.sol";
+import "../../src/interfaces/ISignatureChecker.sol";
 
 contract AlwaysValidSignatureChecker is ISignatureChecker, MessagePacker {
     /**

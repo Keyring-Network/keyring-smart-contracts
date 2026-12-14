@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.22;
 
-import "@openzeppelin-contracts-upgradeable/access/OwnableUpgradeable.sol";
 import "@openzeppelin-contracts-upgradeable/proxy/utils/Initializable.sol";
 import "@openzeppelin-contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 import "@openzeppelin-contracts-upgradeable/access/AccessControlUpgradeable.sol";
@@ -18,6 +17,11 @@ contract KeyringCore is IKeyringCore, Initializable, UUPSUpgradeable, AccessCont
     /// @notice User's with this role can withdraw any collected fees..
     bytes32 public constant OPERATOR_ROLE = keccak256("OPERATOR_ROLE");
 
+    /// @notice Default maximum credential lifetime applied when `maxCredentialLifetime == 0`.
+    uint64 public constant DEFAULT_MAX_CREDENTIAL_LIFETIME = 365 days;
+    /// @notice Hard upper bound for `maxCredentialLifetime`.
+    uint64 public constant MAX_CREDENTIAL_LIFETIME_CAP = 365 days;
+
     /// @dev Current implementation version
     /// @custom:oz-upgrades-unsafe-allow state-variable-immutable
     uint64 private immutable CURRENT_VERSION;
@@ -31,9 +35,24 @@ contract KeyringCore is IKeyringCore, Initializable, UUPSUpgradeable, AccessCont
     /// @dev Signature checker.
     ISignatureChecker public signatureChecker;
 
+    /// @dev Mapping from policy ID and entity address to the key hash used to issue the current credential.
+    mapping(uint256 => mapping(address => bytes32)) internal _credentialKeyHash;
+
+    /// @dev Mapping from policy ID and entity address to the timestamp when the current credential was issued.
+    mapping(uint256 => mapping(address => uint64)) internal _credentialIssuedAt;
+
+    /// @dev Mapping from keccak256(signature) to consumed status to prevent replay after unblacklisting.
+    mapping(bytes32 => bool) internal _usedSignatures;
+
+    /// @notice Maximum allowed credential lifetime in seconds (0 falls back to DEFAULT_MAX_CREDENTIAL_LIFETIME).
+    uint64 public maxCredentialLifetime;
+
+    /// @notice Global minimum issuance timestamp required for credentials to remain valid (0 disables cut-off).
+    uint64 public minValidIssuedAt;
+
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
-        CURRENT_VERSION = 2;
+        CURRENT_VERSION = 3;
         _disableInitializers();
     }
 
@@ -74,12 +93,16 @@ contract KeyringCore is IKeyringCore, Initializable, UUPSUpgradeable, AccessCont
             revert ErrInvalidSignatureChecker();
         }
         signatureChecker = ISignatureChecker(_signatureChecker);
+        emit SignatureCheckerUpdated(address(0), _signatureChecker);
+
+        maxCredentialLifetime = DEFAULT_MAX_CREDENTIAL_LIFETIME;
+        emit MaxCredentialLifetimeUpdated(0, DEFAULT_MAX_CREDENTIAL_LIFETIME);
     }
 
     /**
      * @notice Reinitializes the contract.
      * @param _signatureChecker The address of the signature checker.
-     * @dev This function is only callable by the owner.
+     * @dev This function is only callable by the default admin.
      */
     function reinitialize(address _signatureChecker)
         public
@@ -87,6 +110,10 @@ contract KeyringCore is IKeyringCore, Initializable, UUPSUpgradeable, AccessCont
         reinitializer(CURRENT_VERSION)
     {
         setSignatureChecker(_signatureChecker);
+        if (maxCredentialLifetime == 0) {
+            maxCredentialLifetime = DEFAULT_MAX_CREDENTIAL_LIFETIME;
+            emit MaxCredentialLifetimeUpdated(0, DEFAULT_MAX_CREDENTIAL_LIFETIME);
+        }
     }
 
     /**
@@ -106,13 +133,40 @@ contract KeyringCore is IKeyringCore, Initializable, UUPSUpgradeable, AccessCont
     /**
      * @notice Sets the signature checker.
      * @param _signatureChecker The address of the signature checker.
-     * @dev This function is only callable by the owner.
+     * @dev This function is only callable by the default admin.
      */
     function setSignatureChecker(address _signatureChecker) public onlyRole(DEFAULT_ADMIN_ROLE) {
         if (_signatureChecker == address(0)) {
             revert ErrInvalidSignatureChecker();
         }
+        address oldChecker = address(signatureChecker);
         signatureChecker = ISignatureChecker(_signatureChecker);
+        emit SignatureCheckerUpdated(oldChecker, _signatureChecker);
+    }
+
+    /**
+     * @notice Sets the maximum allowed credential lifetime in seconds.
+     * @param newMaxLifetime The new maximum credential lifetime (1 second to MAX_CREDENTIAL_LIFETIME_CAP).
+     * @dev Only callable by the default admin.
+     */
+    function setMaxCredentialLifetime(uint64 newMaxLifetime) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (newMaxLifetime == 0 || newMaxLifetime > MAX_CREDENTIAL_LIFETIME_CAP) {
+            revert ErrInvalidMaxCredentialLifetime();
+        }
+        uint64 oldMaxLifetime = maxCredentialLifetime;
+        maxCredentialLifetime = newMaxLifetime;
+        emit MaxCredentialLifetimeUpdated(oldMaxLifetime, newMaxLifetime);
+    }
+
+    /**
+     * @notice Sets the global minimum valid credential issuance timestamp for incident cut-off.
+     * @param newMinValidIssuedAt The new cut-off timestamp (0 disables the cut-off).
+     * @dev Only callable by the default admin.
+     */
+    function setMinValidIssuedAt(uint64 newMinValidIssuedAt) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        uint64 oldMinValidIssuedAt = minValidIssuedAt;
+        minValidIssuedAt = newMinValidIssuedAt;
+        emit MinValidIssuedAtUpdated(oldMinValidIssuedAt, newMinValidIssuedAt);
     }
 
     /**
@@ -128,63 +182,22 @@ contract KeyringCore is IKeyringCore, Initializable, UUPSUpgradeable, AccessCont
         bytes calldata signature,
         bytes calldata backdoor
     ) public payable override {
-        // Verify the cost of the credential creation matches the value sent.
-        if (msg.value != cost) {
-            revert ErrInvalidCredential(policyId, tradingAddress, "VAL");
-        }
-        // Check for insufficient cost
-        if (cost == 0) {
-            revert ErrCostNotSufficient(policyId, tradingAddress, "COST");
-        }
-        // Check for policy ID overflow
-        if (policyId > type(uint24).max) {
-            revert ErrInvalidCredential(policyId, tradingAddress, "PID");
-        }
-        // Check for validUntil overflow
-        if (validUntil > type(uint32).max) {
-            revert ErrInvalidCredential(policyId, tradingAddress, "BVU");
-        }
-        // Check for cost overflow
-        if (cost > type(uint128).max) {
-            revert ErrInvalidCredential(policyId, tradingAddress, "CST");
-        }
-        // Check for chainId mismatch
-        if (chainId != block.chainid) {
-            revert ErrInvalidCredential(policyId, tradingAddress, "CHAINID");
+        _validateCredentialInputs(tradingAddress, policyId, chainId, validUntil, cost);
+
+        // Reject already-consumed signatures to prevent replay (e.g. after unblacklistEntity).
+        bytes32 signatureHash = keccak256(signature);
+        if (_usedSignatures[signatureHash]) {
+            revert ErrInvalidCredential(policyId, tradingAddress, "REP");
         }
         // Verify the message
         if (!signatureChecker.checkSignature(tradingAddress, policyId, validUntil, cost, key, signature, backdoor)) {
             revert ErrInvalidCredential(policyId, tradingAddress, "SIG");
         }
 
-        uint256 currentTime = block.timestamp;
-        {
-            bytes32 keyHash = getKeyHash(key);
-            KeyEntry memory entry = _keys[keyHash];
-            bool isValid = (entry.isValid && currentTime >= entry.validFrom && currentTime <= entry.validTo);
-            // Verify the key is valid.
-            if (!isValid) {
-                revert ErrInvalidCredential(policyId, tradingAddress, "BDK");
-            }
-        }
-        // Calculate the expiration for the credential.
-        if (validUntil < currentTime) {
-            revert ErrInvalidCredential(policyId, tradingAddress, "EXP");
-        }
-        // Load the entity data.
-        EntityData memory ed = _entityData[policyId][tradingAddress];
-        // Check if the entity is blacklisted.
-        if (ed.blacklisted) {
-            revert ErrInvalidCredential(policyId, tradingAddress, "BLK");
-        }
-        if (validUntil <= ed.exp) {
-            revert ErrInvalidCredential(policyId, tradingAddress, "STL");
-        }
-        // Set the expiration for the entity.
-        ed.exp = uint64(validUntil);
+        bytes32 keyHash = _validateKeyAndLifetime(tradingAddress, policyId, validUntil, key);
 
-        // Update the entity data.
-        _entityData[policyId][tradingAddress] = ed;
+        _commitCredential(tradingAddress, policyId, validUntil, keyHash, signatureHash);
+
         // Emit the credential created event.
         emit CredentialCreated(policyId, tradingAddress, validUntil, backdoor);
     }
@@ -260,6 +273,32 @@ contract KeyringCore is IKeyringCore, Initializable, UUPSUpgradeable, AccessCont
     }
 
     /**
+     * @notice Returns the hash of the key that issued the entity's current credential.
+     * @param policyId The ID of the policy.
+     * @param entity_ The address of the entity.
+     */
+    function credentialKeyHash(uint256 policyId, address entity_) external view returns (bytes32) {
+        return _credentialKeyHash[policyId][entity_];
+    }
+
+    /**
+     * @notice Returns the timestamp when the entity's current credential was issued.
+     * @param policyId The ID of the policy.
+     * @param entity_ The address of the entity.
+     */
+    function credentialIssuedAt(uint256 policyId, address entity_) external view returns (uint64) {
+        return _credentialIssuedAt[policyId][entity_];
+    }
+
+    /**
+     * @notice Returns whether a signature hash has already been consumed.
+     * @param signatureHash The keccak256 hash of the signature.
+     */
+    function isSignatureUsed(bytes32 signatureHash) external view returns (bool) {
+        return _usedSignatures[signatureHash];
+    }
+
+    /**
      * @notice Checks if an entity has a valid credential.
      * @param policyId The ID of the policy.
      * @param entity_ The address of the entity to check.
@@ -267,10 +306,17 @@ contract KeyringCore is IKeyringCore, Initializable, UUPSUpgradeable, AccessCont
      */
     function checkCredential(uint256 policyId, address entity_) public view returns (bool) {
         EntityData memory ed = _entityData[policyId][entity_];
-        if (!ed.blacklisted && ed.exp > block.timestamp) {
-            return true;
+        if (ed.blacklisted || ed.exp <= block.timestamp) {
+            return false;
         }
-        return false;
+        bytes32 keyHash = _credentialKeyHash[policyId][entity_];
+        if (keyHash != bytes32(0) && !_keys[keyHash].isValid) {
+            return false;
+        }
+        if (minValidIssuedAt > 0 && _credentialIssuedAt[policyId][entity_] < minValidIssuedAt) {
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -302,6 +348,12 @@ contract KeyringCore is IKeyringCore, Initializable, UUPSUpgradeable, AccessCont
      * @dev Only callable by the admin.
      */
     function registerKey(uint256 validFrom, uint256 validTo, bytes memory key) external onlyRole(KEY_MANAGER_ROLE) {
+        if (key.length == 0 || _isAllZero(key)) {
+            revert ErrInvalidKeyRegistration("KEY");
+        }
+        if (validFrom > type(uint64).max || validTo > type(uint64).max) {
+            revert ErrInvalidKeyRegistration("OVF");
+        }
         if (validTo <= validFrom) {
             revert ErrInvalidKeyRegistration("IVP");
         }
@@ -342,6 +394,8 @@ contract KeyringCore is IKeyringCore, Initializable, UUPSUpgradeable, AccessCont
         }
         EntityData memory ed = EntityData(true, 0);
         _entityData[policyId][entity_] = ed;
+        delete _credentialKeyHash[policyId][entity_];
+        delete _credentialIssuedAt[policyId][entity_];
         emit EntityBlacklisted(policyId, entity_);
     }
 
@@ -383,5 +437,99 @@ contract KeyringCore is IKeyringCore, Initializable, UUPSUpgradeable, AccessCont
         if (!success) {
             revert ErrFailedSendOfValue();
         }
+    }
+
+    /**
+     * @dev Validates static credential parameters and payment before signature verification.
+     */
+    function _validateCredentialInputs(
+        address tradingAddress,
+        uint256 policyId,
+        uint256 chainId,
+        uint256 validUntil,
+        uint256 cost
+    ) private view {
+        if (msg.value != cost) {
+            revert ErrInvalidCredential(policyId, tradingAddress, "VAL");
+        }
+        if (cost == 0) {
+            revert ErrCostNotSufficient(policyId, tradingAddress, "COST");
+        }
+        if (policyId > type(uint24).max) {
+            revert ErrInvalidCredential(policyId, tradingAddress, "PID");
+        }
+        if (validUntil > type(uint32).max) {
+            revert ErrInvalidCredential(policyId, tradingAddress, "BVU");
+        }
+        if (cost > type(uint128).max) {
+            revert ErrInvalidCredential(policyId, tradingAddress, "CST");
+        }
+        if (chainId != block.chainid) {
+            revert ErrInvalidCredential(policyId, tradingAddress, "CHAINID");
+        }
+    }
+
+    /**
+     * @dev Validates signing key status/window and credential expiration/max lifetime bounds.
+     */
+    function _validateKeyAndLifetime(address tradingAddress, uint256 policyId, uint256 validUntil, bytes calldata key)
+        private
+        view
+        returns (bytes32 keyHash)
+    {
+        uint256 currentTime = block.timestamp;
+        keyHash = getKeyHash(key);
+        KeyEntry memory entry = _keys[keyHash];
+        if (!(entry.isValid && currentTime >= entry.validFrom && currentTime <= entry.validTo)) {
+            revert ErrInvalidCredential(policyId, tradingAddress, "BDK");
+        }
+        if (validUntil < currentTime) {
+            revert ErrInvalidCredential(policyId, tradingAddress, "EXP");
+        }
+        uint256 effectiveMaxLifetime =
+            maxCredentialLifetime == 0 ? DEFAULT_MAX_CREDENTIAL_LIFETIME : uint256(maxCredentialLifetime);
+        if (validUntil - currentTime > effectiveMaxLifetime) {
+            revert ErrInvalidCredential(policyId, tradingAddress, "LIF");
+        }
+    }
+
+    /**
+     * @dev Validates entity state and commits credential expiration, revocation metadata, and signature consumption.
+     */
+    function _commitCredential(
+        address tradingAddress,
+        uint256 policyId,
+        uint256 validUntil,
+        bytes32 keyHash,
+        bytes32 signatureHash
+    ) private {
+        EntityData memory ed = _entityData[policyId][tradingAddress];
+        if (ed.blacklisted) {
+            revert ErrInvalidCredential(policyId, tradingAddress, "BLK");
+        }
+        if (validUntil <= ed.exp) {
+            revert ErrInvalidCredential(policyId, tradingAddress, "STL");
+        }
+        _usedSignatures[signatureHash] = true;
+        ed.exp = uint64(validUntil);
+        _entityData[policyId][tradingAddress] = ed;
+        _credentialKeyHash[policyId][tradingAddress] = keyHash;
+        _credentialIssuedAt[policyId][tradingAddress] = uint64(block.timestamp);
+    }
+
+    /**
+     * @dev Returns true when every byte in `data` is zero.
+     */
+    function _isAllZero(bytes memory data) private pure returns (bool) {
+        uint256 len = data.length;
+        for (uint256 i = 0; i < len;) {
+            if (data[i] != 0x00) {
+                return false;
+            }
+            unchecked {
+                ++i;
+            }
+        }
+        return true;
     }
 }

@@ -32,6 +32,8 @@ import "./../MessagePacker.sol";
 import "../interfaces/ISignatureChecker.sol";
 
 contract RSASignatureChecker is ISignatureChecker, MessagePacker {
+    uint256 internal constant MIN_MODULUS_BYTES = 128;
+
     uint256 constant sha256ExplicitNullParamByteLen = 17;
     bytes32 constant sha256ExplicitNullParam = 0x3031300d06096086480165030402010500000000000000000000000000000000;
     bytes32 constant sha256ExplicitNullParamMask = 0xffffffffffffffffffffffffffffffffff000000000000000000000000000000;
@@ -98,10 +100,13 @@ contract RSASignatureChecker is ISignatureChecker, MessagePacker {
     {
         // decipher
         uint256 decipherlen = _m.length;
-        if (decipherlen < 64) {
+        if (decipherlen < MIN_MODULUS_BYTES || _m[0] == 0x00) {
             return false;
         }
         if (decipherlen != _s.length) {
+            return false;
+        }
+        if (!_isLessThan(_s, _m)) {
             return false;
         }
         bool result = true;
@@ -298,5 +303,39 @@ contract RSASignatureChecker is ISignatureChecker, MessagePacker {
             return false;
         }
         return true;
+    }
+
+    /**
+     * @dev Returns true iff big-endian unsigned integer `a` is strictly less than `b`.
+     *      Caller must guarantee `a.length == b.length`.
+     */
+    function _isLessThan(bytes memory a, bytes memory b) internal pure returns (bool) {
+        uint256 len = a.length;
+        uint256 i = 0;
+        while (i + 32 <= len) {
+            uint256 wordA;
+            uint256 wordB;
+            assembly ("memory-safe") {
+                wordA := mload(add(add(a, 0x20), i))
+                wordB := mload(add(add(b, 0x20), i))
+            }
+            if (wordA != wordB) {
+                return wordA < wordB;
+            }
+            unchecked {
+                i += 32;
+            }
+        }
+        while (i < len) {
+            uint8 byteA = uint8(a[i]);
+            uint8 byteB = uint8(b[i]);
+            if (byteA != byteB) {
+                return byteA < byteB;
+            }
+            unchecked {
+                ++i;
+            }
+        }
+        return false;
     }
 }
