@@ -87,6 +87,34 @@ contract KeyringCoreSecurityTest is Test {
         assertEq(keyringCore.credentialKeyHash(POLICY_ID, user), keccak256(key2));
     }
 
+    function test_H5_CanReissueShorterCredentialAfterKeyRevocationAndTightenedLifetime() public {
+        // Attacker with compromised key1 mints a max-lifetime (365-day) credential for victim.
+        uint256 compromisedExp = block.timestamp + 365 days;
+        keyringCore.createCredential{value: COST}(
+            user, POLICY_ID, block.chainid, compromisedExp, COST, key1, hex"01", ""
+        );
+        assertTrue(keyringCore.checkCredential(POLICY_ID, user));
+
+        // Incident response: revoke compromised key1 and tighten maxCredentialLifetime to 14 days.
+        vm.prank(keyManager);
+        keyringCore.revokeKey(keccak256(key1));
+        keyringCore.setMaxCredentialLifetime(14 days);
+        assertFalse(keyringCore.checkCredential(POLICY_ID, user));
+
+        // Victim can immediately be re-issued a shorter (7-day) credential with healthy key2.
+        uint256 shorterExp = block.timestamp + 7 days;
+        keyringCore.createCredential{value: COST}(user, POLICY_ID, block.chainid, shorterExp, COST, key2, hex"02", "");
+        assertTrue(keyringCore.checkCredential(POLICY_ID, user));
+        assertEq(keyringCore.entityExp(POLICY_ID, user), shorterExp);
+        assertEq(keyringCore.credentialKeyHash(POLICY_ID, user), keccak256(key2));
+
+        // Active credential still rejects downgrade (STL).
+        vm.expectRevert(abi.encodeWithSelector(IKeyringCore.ErrInvalidCredential.selector, POLICY_ID, user, "STL"));
+        keyringCore.createCredential{value: COST}(
+            user, POLICY_ID, block.chainid, shorterExp - 1 days, COST, key2, hex"03", ""
+        );
+    }
+
     function test_H5_NaturalKeyExpiryDoesNotInvalidateExistingCredential() public {
         uint256 validUntil = block.timestamp + 60 days;
         keyringCore.createCredential{value: COST}(user, POLICY_ID, block.chainid, validUntil, COST, key1, hex"01", "");
@@ -489,11 +517,21 @@ contract KeyringCoreSecurityTest is Test {
         v3.setMinValidIssuedAt(uint64(block.timestamp));
         assertFalse(v3.checkCredential(POLICY_ID, user));
 
-        // Newly issued V3 credential passes cut-off and supports key revocation.
-        v3.createCredential{value: COST}(
-            userB, POLICY_ID, block.chainid, block.timestamp + 5 days, COST, key1, hex"bb", ""
-        );
+        // Legacy V2 credential with unbounded expiry (> 365 days) can also be cleanly replaced after cut-off.
+        uint256 unboundedV2Exp = block.timestamp + 730 days;
+        assertGt(unboundedV2Exp, block.timestamp + 365 days);
+        // Simulate another V2 user whose legacy exp exceeded 365 days before upgrade.
+        bytes32 legacySlot = keccak256(abi.encode(userB, keccak256(abi.encode(POLICY_ID, uint256(1)))));
+        // EntityData packs blacklisted (bool, offset 0) and exp (uint64, offset 1 byte = << 8).
+        vm.store(proxy, legacySlot, bytes32(unboundedV2Exp << 8));
+        assertEq(v3.entityExp(POLICY_ID, userB), unboundedV2Exp);
+        assertFalse(v3.checkCredential(POLICY_ID, userB));
+
+        // Re-issuing a fresh 5-day V3 credential for userB succeeds despite legacy exp > 365 days.
+        uint256 freshExp = block.timestamp + 5 days;
+        v3.createCredential{value: COST}(userB, POLICY_ID, block.chainid, freshExp, COST, key1, hex"bb", "");
         assertTrue(v3.checkCredential(POLICY_ID, userB));
+        assertEq(v3.entityExp(POLICY_ID, userB), freshExp);
 
         vm.prank(keyManager);
         v3.revokeKey(keccak256(key1));

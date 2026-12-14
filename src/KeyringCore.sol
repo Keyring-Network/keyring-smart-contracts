@@ -507,7 +507,7 @@ contract KeyringCore is IKeyringCore, Initializable, UUPSUpgradeable, AccessCont
         if (ed.blacklisted) {
             revert ErrInvalidCredential(policyId, tradingAddress, "BLK");
         }
-        if (validUntil <= ed.exp) {
+        if (checkCredential(policyId, tradingAddress) && validUntil <= ed.exp) {
             revert ErrInvalidCredential(policyId, tradingAddress, "STL");
         }
         _usedSignatures[signatureHash] = true;
