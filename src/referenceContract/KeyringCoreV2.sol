@@ -101,12 +101,24 @@ contract KeyringCoreV2 is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         bytes calldata signature,
         bytes calldata backdoor
     ) public payable {
-        if (msg.value != cost) revert IKeyringCore.ErrInvalidCredential(policyId, tradingAddress, "VAL");
-        if (cost == 0) revert IKeyringCore.ErrCostNotSufficient(policyId, tradingAddress, "COST");
-        if (policyId > type(uint24).max) revert IKeyringCore.ErrInvalidCredential(policyId, tradingAddress, "PID");
-        if (validUntil > type(uint32).max) revert IKeyringCore.ErrInvalidCredential(policyId, tradingAddress, "BVU");
-        if (cost > type(uint128).max) revert IKeyringCore.ErrInvalidCredential(policyId, tradingAddress, "CST");
-        if (chainId != block.chainid) revert IKeyringCore.ErrInvalidCredential(policyId, tradingAddress, "CHAINID");
+        if (msg.value != cost) {
+            revert IKeyringCore.ErrInvalidCredential(policyId, tradingAddress, "VAL");
+        }
+        if (cost == 0) {
+            revert IKeyringCore.ErrCostNotSufficient(policyId, tradingAddress, "COST");
+        }
+        if (policyId > type(uint24).max) {
+            revert IKeyringCore.ErrInvalidCredential(policyId, tradingAddress, "PID");
+        }
+        if (validUntil > type(uint32).max) {
+            revert IKeyringCore.ErrInvalidCredential(policyId, tradingAddress, "BVU");
+        }
+        if (cost > type(uint128).max) {
+            revert IKeyringCore.ErrInvalidCredential(policyId, tradingAddress, "CST");
+        }
+        if (chainId != block.chainid) {
+            revert IKeyringCore.ErrInvalidCredential(policyId, tradingAddress, "CHAINID");
+        }
         if (!signatureChecker.checkSignature(tradingAddress, policyId, validUntil, cost, key, signature, backdoor)) {
             revert IKeyringCore.ErrInvalidCredential(policyId, tradingAddress, "SIG");
         }
@@ -117,10 +129,16 @@ contract KeyringCoreV2 is Initializable, UUPSUpgradeable, AccessControlUpgradeab
                 revert IKeyringCore.ErrInvalidCredential(policyId, tradingAddress, "BDK");
             }
         }
-        if (validUntil < currentTime) revert IKeyringCore.ErrInvalidCredential(policyId, tradingAddress, "EXP");
+        if (validUntil < currentTime) {
+            revert IKeyringCore.ErrInvalidCredential(policyId, tradingAddress, "EXP");
+        }
         IKeyringCore.EntityData memory ed = _entityData[policyId][tradingAddress];
-        if (ed.blacklisted) revert IKeyringCore.ErrInvalidCredential(policyId, tradingAddress, "BLK");
-        if (validUntil <= ed.exp) revert IKeyringCore.ErrInvalidCredential(policyId, tradingAddress, "STL");
+        if (ed.blacklisted) {
+            revert IKeyringCore.ErrInvalidCredential(policyId, tradingAddress, "BLK");
+        }
+        if (validUntil <= ed.exp) {
+            revert IKeyringCore.ErrInvalidCredential(policyId, tradingAddress, "STL");
+        }
         ed.exp = uint64(validUntil);
         _entityData[policyId][tradingAddress] = ed;
     }

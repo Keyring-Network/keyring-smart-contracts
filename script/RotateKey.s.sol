@@ -31,10 +31,9 @@ contract RotateKey is Script, IDeployOptions {
         bytes memory key = vm.parseBytes(_rotateKeyOptions.key);
 
         vm.startBroadcast(_rotateKeyOptions.deployerPrivateKey);
-        if (previousKey.length > 0) KeyringCore(_rotateKeyOptions.proxyAddress).revokeKey(keccak256(previousKey));
-        KeyringCore(_rotateKeyOptions.proxyAddress).registerKey(
-            _rotateKeyOptions.validFrom, _rotateKeyOptions.validUntil, key
-        );
+        KeyringCore core = KeyringCore(_rotateKeyOptions.proxyAddress);
+        if (previousKey.length > 0) core.revokeKey(keccak256(previousKey));
+        core.registerKey(_rotateKeyOptions.validFrom, _rotateKeyOptions.validUntil, key);
         vm.stopBroadcast();
     }
 }
