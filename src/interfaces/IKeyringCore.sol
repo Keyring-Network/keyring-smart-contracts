@@ -67,6 +67,24 @@ interface IKeyringCore {
     /// @notice Error for policy overflows.
     error PolicyOverflows();
 
+    /// @notice Error when maxCredentialLifetime is zero or exceeds the hard upper bound.
+    error ErrInvalidMaxCredentialLifetime();
+
+    /// @notice Event emitted when the signature checker is updated.
+    /// @param oldChecker The previous signature checker address.
+    /// @param newChecker The new signature checker address.
+    event SignatureCheckerUpdated(address indexed oldChecker, address indexed newChecker);
+
+    /// @notice Event emitted when the maximum credential lifetime is updated.
+    /// @param oldMaxLifetime The previous maximum credential lifetime in seconds.
+    /// @param newMaxLifetime The new maximum credential lifetime in seconds.
+    event MaxCredentialLifetimeUpdated(uint64 oldMaxLifetime, uint64 newMaxLifetime);
+
+    /// @notice Event emitted when the minimum valid credential issuance timestamp is updated.
+    /// @param oldMinValidIssuedAt The previous minimum valid issuance timestamp.
+    /// @param newMinValidIssuedAt The new minimum valid issuance timestamp.
+    event MinValidIssuedAtUpdated(uint64 oldMinValidIssuedAt, uint64 newMinValidIssuedAt);
+
     /// @notice Event emitted when a key is registered.
     /// @param keyHash The hash of the key.
     /// @param validFrom The start time of the key's validity.
@@ -142,11 +160,11 @@ interface IKeyringCore {
 
     /**
      * @notice Registers a key.
-     * @param chainId The chainId for which the key is valid.
+     * @param validFrom The start time of the key's validity.
      * @param validTo The end time of the key's validity.
      * @param key The key.
      */
-    function registerKey(uint256 chainId, uint256 validTo, bytes calldata key) external;
+    function registerKey(uint256 validFrom, uint256 validTo, bytes calldata key) external;
 
     /**
      * @notice Revokes a key.
@@ -243,4 +261,62 @@ interface IKeyringCore {
      * @return The expiration of the entity.
      */
     function entityExp(uint256 policyId, address entity) external view returns (uint256);
+
+    /**
+     * @notice Sets the signature checker.
+     * @param _signatureChecker The address of the new signature checker.
+     */
+    function setSignatureChecker(address _signatureChecker) external;
+
+    /**
+     * @notice Returns the default maximum credential lifetime in seconds.
+     */
+    function DEFAULT_MAX_CREDENTIAL_LIFETIME() external view returns (uint64);
+
+    /**
+     * @notice Returns the hard upper bound on configurable maximum credential lifetime in seconds.
+     */
+    function MAX_CREDENTIAL_LIFETIME_CAP() external view returns (uint64);
+
+    /**
+     * @notice Returns the configured maximum credential lifetime in seconds.
+     */
+    function maxCredentialLifetime() external view returns (uint64);
+
+    /**
+     * @notice Returns the minimum issuance timestamp required for credentials to remain valid.
+     */
+    function minValidIssuedAt() external view returns (uint64);
+
+    /**
+     * @notice Sets the maximum credential lifetime in seconds.
+     * @param newMaxLifetime The new maximum lifetime (must be > 0 and <= MAX_CREDENTIAL_LIFETIME_CAP).
+     */
+    function setMaxCredentialLifetime(uint64 newMaxLifetime) external;
+
+    /**
+     * @notice Sets the global minimum valid issuance timestamp cut-off for incident response.
+     * @param newMinValidIssuedAt The new minimum issuance timestamp (0 disables the cut-off).
+     */
+    function setMinValidIssuedAt(uint64 newMinValidIssuedAt) external;
+
+    /**
+     * @notice Returns the hash of the key that issued the entity's current credential.
+     * @param policyId The ID of the policy.
+     * @param entity The address of the entity.
+     */
+    function credentialKeyHash(uint256 policyId, address entity) external view returns (bytes32);
+
+    /**
+     * @notice Returns the timestamp at which the entity's current credential was issued.
+     * @param policyId The ID of the policy.
+     * @param entity The address of the entity.
+     */
+    function credentialIssuedAt(uint256 policyId, address entity) external view returns (uint64);
+
+    /**
+     * @notice Returns whether a signature hash has already been consumed.
+     * @param signatureHash The keccak256 hash of the signature bytes.
+     */
+    function isSignatureUsed(bytes32 signatureHash) external view returns (bool);
 }

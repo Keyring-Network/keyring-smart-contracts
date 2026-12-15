@@ -4,7 +4,7 @@ pragma solidity ^0.8.13;
 import {Test} from "forge-std/Test.sol";
 import {IKeyringCore} from "../../src/interfaces/IKeyringCore.sol";
 import {Deploy} from "../../script/Deploy.s.sol";
-import {AlwaysValidSignatureChecker} from "../../src/signatureCheckers/AlwaysValidSignatureChecker.sol";
+import {AlwaysValidSignatureChecker} from "../mocks/AlwaysValidSignatureChecker.sol";
 import {Upgrades} from "openzeppelin-foundry-upgrades/Upgrades.sol";
 import {IAccessControl} from "@openzeppelin-contracts-upgradeable/access/AccessControlUpgradeable.sol";
 
@@ -266,19 +266,23 @@ contract KeyringCoreTest is Test {
 
         // pass 1 - new credential
         uint256 validUntil = block.timestamp + 1 days;
-        keyringCore.createCredential{value: 1 ether}(user, 1, block.chainid, validUntil, 1 ether, testKey, "", "");
+        keyringCore.createCredential{value: 1 ether}(user, 1, block.chainid, validUntil, 1 ether, testKey, hex"01", "");
         assertTrue(keyringCore.checkCredential(1, user));
 
         // pass 2 - same credential, but different validUntil
         validUntil = validUntil + 32 seconds;
-        keyringCore.createCredential{value: 1 ether}(newAdmin, 1, block.chainid, validUntil, 1 ether, testKey, "", "");
+        keyringCore.createCredential{value: 1 ether}(
+            newAdmin, 1, block.chainid, validUntil, 1 ether, testKey, hex"02", ""
+        );
         assertTrue(keyringCore.checkCredential(1, user));
 
         // fail - same credential, yet different validUntil, but with invalid signature
         validUntil = validUntil + 32 seconds;
         vm.expectRevert(abi.encodeWithSelector(IKeyringCore.ErrInvalidCredential.selector, 1, user, "SIG"));
         // dead is a special signature that will never be valid for the AlwaysValidSignatureChecker
-        keyringCore.createCredential{value: 1 ether}(user, 1, block.chainid, validUntil, 1 ether, hex"dead", "", "");
+        keyringCore.createCredential{value: 1 ether}(
+            user, 1, block.chainid, validUntil, 1 ether, hex"dead", hex"03", ""
+        );
     }
 
     function test_CreateCredentialInsufficientPayment() public {

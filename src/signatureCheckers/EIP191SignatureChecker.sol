@@ -5,6 +5,9 @@ import "./../MessagePacker.sol";
 import "../interfaces/ISignatureChecker.sol";
 
 contract EIP191SignatureChecker is ISignatureChecker, MessagePacker {
+    /// @dev Upper bound for canonical low-s ECDSA signatures (secp256k1 order / 2, EIP-2).
+    uint256 internal constant SECP256K1N_HALF = 0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0;
+
     /**
      * @inheritdoc ISignatureChecker
      */
@@ -55,19 +58,37 @@ contract EIP191SignatureChecker is ISignatureChecker, MessagePacker {
         pure
         returns (bool)
     {
+        if (signerBytes.length != 20 || signature.length != 65) {
+            return false;
+        }
+
         // Validate and parse the signer address
         address signer = parseAddress(signerBytes);
+        if (signer == address(0)) {
+            return false;
+        }
+
+        // Split the signature into r, s, and v values
+        (bytes32 r, bytes32 s, uint8 v) = splitSignature(signature);
+
+        // Require canonical v (27 or 28) and low-s to prevent ECDSA signature malleability
+        if (v != 27 && v != 28) {
+            return false;
+        }
+        if (uint256(s) == 0 || uint256(s) > SECP256K1N_HALF) {
+            return false;
+        }
 
         // Hash the encoded message
         bytes32 messageHash = keccak256(message);
 
         bytes32 digest = toEthSignedMessageHash(messageHash);
 
-        // Split the signature into r, s, and v values
-        (bytes32 r, bytes32 s, uint8 v) = splitSignature(signature);
-
         // Recover the signer address from the signature
         address recoveredSigner = ecrecover(digest, v, r, s);
+        if (recoveredSigner == address(0)) {
+            return false;
+        }
 
         // Check if the recovered signer matches the expected signer
         return recoveredSigner == signer;
@@ -102,11 +123,6 @@ contract EIP191SignatureChecker is ISignatureChecker, MessagePacker {
             r := mload(add(signature, 0x20))
             s := mload(add(signature, 0x40))
             v := byte(0, mload(add(signature, 0x60)))
-        }
-
-        // Adjust v to be compatible with ecrecover
-        if (v < 27) {
-            v += 27;
         }
     }
 }

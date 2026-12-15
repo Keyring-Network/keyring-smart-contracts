@@ -16,22 +16,24 @@ pragma solidity 0.8.22;
 
     You should have received a copy of the GNU General Public License
     along with this program.  If not, see <http://www.gnu.org/licenses/>.
-    
+
     Checked results with FIPS test vectors
     https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/dss/186-2rsatestvectors.zip
     file SigVer15_186-3.rsp
-    
+
     * Modifications by: Hunter Prendergast
     * Date: 2024-06-21
     * Changes:
     * - Modified the implementation to assume input value is of fixed length padding and static form for gas optimization
-    
+
  */
 
 import "./../MessagePacker.sol";
 import "../interfaces/ISignatureChecker.sol";
 
 contract RSASignatureChecker is ISignatureChecker, MessagePacker {
+    uint256 internal constant MIN_MODULUS_BYTES = 128;
+
     uint256 constant sha256ExplicitNullParamByteLen = 17;
     bytes32 constant sha256ExplicitNullParam = 0x3031300d06096086480165030402010500000000000000000000000000000000;
     bytes32 constant sha256ExplicitNullParamMask = 0xffffffffffffffffffffffffffffffffff000000000000000000000000000000;
@@ -98,10 +100,13 @@ contract RSASignatureChecker is ISignatureChecker, MessagePacker {
     {
         // decipher
         uint256 decipherlen = _m.length;
-        if (decipherlen < 64) {
+        if (decipherlen < MIN_MODULUS_BYTES || _m[0] == 0x00) {
             return false;
         }
         if (decipherlen != _s.length) {
+            return false;
+        }
+        if (!_isLessThan(_s, _m)) {
             return false;
         }
         bool result = true;
@@ -143,19 +148,21 @@ contract RSASignatureChecker is ISignatureChecker, MessagePacker {
             //     return false;
             // }
 
-            // Note: `decipherlen` is at least 64, so we can safely access
-            if eq(byte(0, mload(sub(add(decipher, decipherlen), 18 /* decipher+0x20+(decipherlen-50) */ ))), 0x31) {
+            // Note: `decipherlen` is at least 128, so we can safely access
+            // Offset 18 = decipher + 0x20 + (decipherlen - 50)
+            if eq(byte(0, mload(sub(add(decipher, decipherlen), 18))), 0x31) {
                 digestAlgoWithParamLen := sha256ExplicitNullParamByteLen
             }
             if iszero(digestAlgoWithParamLen) {
-                if eq(byte(0, mload(sub(add(decipher, decipherlen), 16 /* decipher+0x20+(decipherlen-48) */ ))), 0x2f) {
+                // Offset 16 = decipher + 0x20 + (decipherlen - 48)
+                if eq(byte(0, mload(sub(add(decipher, decipherlen), 16))), 0x2f) {
                     digestAlgoWithParamLen := sha256ImplicitNullParamByteLen
                 }
             }
             if iszero(digestAlgoWithParamLen) { result := false }
 
             // paddingLen = decipherlen - 5 - digestAlgoWithParamLen - 32;
-            // Note: `decipherlen` is at least 64, so we can safely access
+            // Note: `decipherlen` is at least 128, so we can safely access
             paddingLen := sub(sub(decipherlen, digestAlgoWithParamLen), 37)
 
             //
@@ -165,15 +172,10 @@ contract RSASignatureChecker is ISignatureChecker, MessagePacker {
             //     return false;
             // }
             //
+            // Check 32-byte prefix bytes 0: 0x00, 1: 0x01
             if sub(
-                and(
-                    mload(add(decipher, 0x20)),
-                    0xffff000000000000000000000000000000000000000000000000000000000000 /* 32bytes */
-                ),
-                0x0001000000000000000000000000000000000000000000000000000000000000 /* 32bytes */ /*
-                    0: 0x00
-                    1: 0x01
-                                                                                                   */
+                and(mload(add(decipher, 0x20)), 0xffff000000000000000000000000000000000000000000000000000000000000),
+                0x0001000000000000000000000000000000000000000000000000000000000000
             ) { result := false }
 
             //
@@ -224,9 +226,9 @@ contract RSASignatureChecker is ISignatureChecker, MessagePacker {
                 //    }
                 //
 
-                // load decipher[3 + paddingLen + 0]
-                let _data := mload(add(add(decipher, 35 /* 0x20+3 */ ), paddingLen))
-                // ensure that only the first `sha256ImplicitNullParamByteLen` bytes have data
+                // load decipher[3 + paddingLen + 0] (offset 35 = 0x20 + 3)
+                let _data := mload(add(add(decipher, 35), paddingLen))
+                // ensure that only the first `sha256ExplicitNullParamByteLen` bytes have data
                 _data := and(_data, sha256ExplicitNullParamMask)
                 // check that the data is equal to `sha256ExplicitNullParam`
                 _data := xor(_data, sha256ExplicitNullParam)
@@ -244,8 +246,8 @@ contract RSASignatureChecker is ISignatureChecker, MessagePacker {
                 //    }
                 //
 
-                // load decipher[3 + paddingLen + 0]
-                let _data := mload(add(add(decipher, 35 /* 0x20+3 */ ), paddingLen))
+                // load decipher[3 + paddingLen + 0] (offset 35 = 0x20 + 3)
+                let _data := mload(add(add(decipher, 35), paddingLen))
                 // ensure that only the first `sha256ImplicitNullParamByteLen` bytes have data
                 _data := and(_data, sha256ImplicitNullParamMask)
                 // check that the data is equal to `sha256ImplicitNullParam`
@@ -268,15 +270,13 @@ contract RSASignatureChecker is ISignatureChecker, MessagePacker {
             //     return false;
             // }
 
+            // Check bytes 0: 0x04, 1: 0x20 at offset 35 + paddingLen + digestAlgoWithParamLen (35 = 0x20 + 3)
             if sub(
                 and(
-                    mload(add(add(add(decipher, 35 /* 0x20+3 */ ), paddingLen), digestAlgoWithParamLen)),
-                    0xffff000000000000000000000000000000000000000000000000000000000000 /* 32bytes */
+                    mload(add(add(add(decipher, 35), paddingLen), digestAlgoWithParamLen)),
+                    0xffff000000000000000000000000000000000000000000000000000000000000
                 ),
-                0x0420000000000000000000000000000000000000000000000000000000000000 /* 32bytes */ /*
-                    0: 0x04
-                    1: 0x20
-                                                                                                   */
+                0x0420000000000000000000000000000000000000000000000000000000000000
             ) { result := false }
 
             //
@@ -298,5 +298,39 @@ contract RSASignatureChecker is ISignatureChecker, MessagePacker {
             return false;
         }
         return true;
+    }
+
+    /**
+     * @dev Returns true iff big-endian unsigned integer `a` is strictly less than `b`.
+     *      Caller must guarantee `a.length == b.length`.
+     */
+    function _isLessThan(bytes memory a, bytes memory b) internal pure returns (bool) {
+        uint256 len = a.length;
+        uint256 i = 0;
+        while (i + 32 <= len) {
+            uint256 wordA;
+            uint256 wordB;
+            assembly ("memory-safe") {
+                wordA := mload(add(add(a, 0x20), i))
+                wordB := mload(add(add(b, 0x20), i))
+            }
+            if (wordA != wordB) {
+                return wordA < wordB;
+            }
+            unchecked {
+                i += 32;
+            }
+        }
+        while (i < len) {
+            uint8 byteA = uint8(a[i]);
+            uint8 byteB = uint8(b[i]);
+            if (byteA != byteB) {
+                return byteA < byteB;
+            }
+            unchecked {
+                ++i;
+            }
+        }
+        return false;
     }
 }

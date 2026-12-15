@@ -21,6 +21,7 @@ contract KeyringCoreE2EEIP191Test is BaseDeployTest {
     function setUp() public override {
         super.setUp();
         vm.chainId(1625247600);
+        vm.warp(1625247600);
         setEnv("SIGNATURE_CHECKER_NAME", "EIP191SignatureChecker");
         setEnv("PRIVATE_KEY", deployerPrivateKey);
         setEnv("ADMIN", deployerAddress);

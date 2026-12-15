@@ -2,13 +2,12 @@
 pragma solidity ^0.8.13;
 
 import {Deploy} from "../../script/Deploy.s.sol";
-import {AlwaysValidSignatureChecker} from "../../src/signatureCheckers/AlwaysValidSignatureChecker.sol";
 import {EIP191SignatureChecker} from "../../src/signatureCheckers/EIP191SignatureChecker.sol";
 import {RSASignatureChecker} from "../../src/signatureCheckers/RSASignatureChecker.sol";
 import {IKeyringCore} from "../../src/interfaces/IKeyringCore.sol";
 import {IDeployOptions} from "../../src/interfaces/IDeployOptions.sol";
 import {Upgrades} from "openzeppelin-foundry-upgrades/Upgrades.sol";
-import {KeyringCoreReferenceContract} from "../../src/referenceContract/KeyringCoreReferenceContract.sol";
+import {KeyringCoreV2} from "../../src/referenceContract/KeyringCoreV2.sol";
 import {BaseDeployTest} from "../utils/BaseDeployTest.t.sol";
 
 contract DeployTest is BaseDeployTest {
@@ -37,9 +36,22 @@ contract DeployTest is BaseDeployTest {
         run();
     }
 
-    function test_RevertOnMissingDefaultAdmin() public {
+    function test_RevertOnAlwaysValidSignatureChecker() public {
         setEnv("PRIVATE_KEY", deployerPrivateKey);
         setEnv("SIGNATURE_CHECKER_NAME", "AlwaysValidSignatureChecker");
+        setEnv("ADMIN", deployerAddress);
+        setEnv("KEY_MANAGER", deployerAddress);
+        setEnv("UPGRADER", deployerAddress);
+        setEnv("BLACKLIST_MANAGER", deployerAddress);
+        setEnv("OPERATOR", deployerAddress);
+
+        vm.expectRevert("Invalid signature checker name: AlwaysValidSignatureChecker");
+        run();
+    }
+
+    function test_RevertOnMissingDefaultAdmin() public {
+        setEnv("PRIVATE_KEY", deployerPrivateKey);
+        setEnv("SIGNATURE_CHECKER_NAME", "RSASignatureChecker");
         setEnv("KEY_MANAGER", deployerAddress);
         setEnv("UPGRADER", deployerAddress);
         setEnv("BLACKLIST_MANAGER", deployerAddress);
@@ -51,7 +63,7 @@ contract DeployTest is BaseDeployTest {
 
     function test_RevertOnMissingKeyManager() public {
         setEnv("PRIVATE_KEY", deployerPrivateKey);
-        setEnv("SIGNATURE_CHECKER_NAME", "AlwaysValidSignatureChecker");
+        setEnv("SIGNATURE_CHECKER_NAME", "RSASignatureChecker");
         setEnv("ADMIN", deployerAddress);
         setEnv("UPGRADER", deployerAddress);
         setEnv("BLACKLIST_MANAGER", deployerAddress);
@@ -63,7 +75,7 @@ contract DeployTest is BaseDeployTest {
 
     function test_RevertOnMissingUpgrader() public {
         setEnv("PRIVATE_KEY", deployerPrivateKey);
-        setEnv("SIGNATURE_CHECKER_NAME", "AlwaysValidSignatureChecker");
+        setEnv("SIGNATURE_CHECKER_NAME", "RSASignatureChecker");
         setEnv("ADMIN", deployerAddress);
         setEnv("KEY_MANAGER", deployerAddress);
         setEnv("BLACKLIST_MANAGER", deployerAddress);
@@ -75,7 +87,7 @@ contract DeployTest is BaseDeployTest {
 
     function test_RevertOnMissingBlacklistManager() public {
         setEnv("PRIVATE_KEY", deployerPrivateKey);
-        setEnv("SIGNATURE_CHECKER_NAME", "AlwaysValidSignatureChecker");
+        setEnv("SIGNATURE_CHECKER_NAME", "RSASignatureChecker");
         setEnv("ADMIN", deployerAddress);
         setEnv("KEY_MANAGER", deployerAddress);
         setEnv("UPGRADER", deployerAddress);
@@ -87,7 +99,7 @@ contract DeployTest is BaseDeployTest {
 
     function test_RevertOnMissingOperator() public {
         setEnv("PRIVATE_KEY", deployerPrivateKey);
-        setEnv("SIGNATURE_CHECKER_NAME", "AlwaysValidSignatureChecker");
+        setEnv("SIGNATURE_CHECKER_NAME", "RSASignatureChecker");
         setEnv("ADMIN", deployerAddress);
         setEnv("KEY_MANAGER", deployerAddress);
         setEnv("UPGRADER", deployerAddress);
@@ -99,7 +111,7 @@ contract DeployTest is BaseDeployTest {
 
     function test_DeployNewProxy() public {
         setEnv("PRIVATE_KEY", deployerPrivateKey);
-        setEnv("SIGNATURE_CHECKER_NAME", "AlwaysValidSignatureChecker");
+        setEnv("SIGNATURE_CHECKER_NAME", "RSASignatureChecker");
         setEnv("ADMIN", deployerAddress);
         setEnv("KEY_MANAGER", deployerAddress);
         setEnv("UPGRADER", deployerAddress);
@@ -119,31 +131,30 @@ contract DeployTest is BaseDeployTest {
         setEnv("BLACKLIST_MANAGER", deployerAddress);
         setEnv("OPERATOR", deployerAddress);
 
-        // Test with AlwaysValidSignatureChecker
-        setEnv("SIGNATURE_CHECKER_NAME", "AlwaysValidSignatureChecker");
+        // Test with EIP191SignatureChecker
+        setEnv("SIGNATURE_CHECKER_NAME", "EIP191SignatureChecker");
         IKeyringCore keyringCore1 = run();
         assertTrue(address(keyringCore1) != address(0));
         assertTrue(address(keyringCore1.signatureChecker()) != address(0));
 
-        // Test with EIP191SignatureChecker
-        setEnv("SIGNATURE_CHECKER_NAME", "EIP191SignatureChecker");
+        // Test with RSASignatureChecker
+        setEnv("SIGNATURE_CHECKER_NAME", "RSASignatureChecker");
         IKeyringCore keyringCore2 = run();
         assertTrue(address(keyringCore2) != address(0));
         assertTrue(address(keyringCore2.signatureChecker()) != address(0));
-
-        // Test with RSASignatureChecker
-        setEnv("SIGNATURE_CHECKER_NAME", "RSASignatureChecker");
-        IKeyringCore keyringCore3 = run();
-        assertTrue(address(keyringCore3) != address(0));
-        assertTrue(address(keyringCore3.signatureChecker()) != address(0));
     }
 
     function test_UpgradingExistingProxySucceeds() public {
+        address initialChecker = address(new RSASignatureChecker());
         vm.startPrank(deployerAddress);
         address proxyAddress = Upgrades.deployUUPSProxy(
-            "KeyringCoreReferenceContract.sol",
-            abi.encodeCall(KeyringCoreReferenceContract.initialize, (deployerAddress, deployerAddress))
+            "KeyringCoreV2.sol",
+            abi.encodeCall(
+                KeyringCoreV2.initialize,
+                (initialChecker, deployerAddress, deployerAddress, deployerAddress, deployerAddress, deployerAddress)
+            )
         );
+        KeyringCoreV2(proxyAddress).reinitialize(initialChecker);
         vm.stopPrank();
         assertTrue(address(proxyAddress) != address(0), "Proxy address should not be null");
         bytes memory data = abi.encodeWithSignature("hasRole(bytes32,address)", bytes32(0x0), deployerAddress);
@@ -153,15 +164,17 @@ contract DeployTest is BaseDeployTest {
         assertTrue(isAdmin, "Not Owner");
 
         setEnv("PRIVATE_KEY", deployerPrivateKey);
-        setEnv("SIGNATURE_CHECKER_NAME", "AlwaysValidSignatureChecker");
+        setEnv("SIGNATURE_CHECKER_NAME", "RSASignatureChecker");
         setEnv("PROXY_ADDRESS", vm.toString(proxyAddress));
 
-        run();
+        IKeyringCore upgraded = run();
+        assertTrue(address(upgraded.signatureChecker()) != initialChecker, "Signature checker should be upgraded");
+        assertEq(upgraded.maxCredentialLifetime(), upgraded.DEFAULT_MAX_CREDENTIAL_LIFETIME());
     }
 
     function test_RevertOnUpgradeWithTheSameVersion() public {
         setEnv("PRIVATE_KEY", deployerPrivateKey);
-        setEnv("SIGNATURE_CHECKER_NAME", "AlwaysValidSignatureChecker");
+        setEnv("SIGNATURE_CHECKER_NAME", "RSASignatureChecker");
         setEnv("ADMIN", deployerAddress);
         setEnv("KEY_MANAGER", deployerAddress);
         setEnv("UPGRADER", deployerAddress);
@@ -177,7 +190,7 @@ contract DeployTest is BaseDeployTest {
 
     function test_RevertOnUpgradeWithInvalidOwner() public {
         setEnv("PRIVATE_KEY", deployerPrivateKey);
-        setEnv("SIGNATURE_CHECKER_NAME", "AlwaysValidSignatureChecker");
+        setEnv("SIGNATURE_CHECKER_NAME", "RSASignatureChecker");
         setEnv("ADMIN", deployerAddress);
         setEnv("KEY_MANAGER", deployerAddress);
         setEnv("UPGRADER", deployerAddress);
